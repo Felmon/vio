@@ -3,6 +3,11 @@ on:
   schedule:
     - cron: '19 */6 * * *'
   workflow_dispatch:
+    inputs:
+      publish_preview:
+        description: '手动发布固定版 Chromium 155 未签名测试包（仅 Orbira，不要求双端同版）'
+        type: boolean
+        default: false
 permissions:
   contents: write
 concurrency:
@@ -12,39 +17,100 @@ jobs:
   sync:
     if: github.ref_name == github.event.repository.default_branch
     runs-on: ubuntu-latest
-    timeout-minutes: 15
+    timeout-minutes: 30
+    env:
+      PREVIEW: ${{ github.event_name == 'workflow_dispatch' && inputs.publish_preview }}
+      AUTO_RELEASE: ${{ vars.VIO_AUTO_RELEASE }}
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-python@v5
+      - uses: actions/checkout@v6
+      - uses: actions/setup-python@v6
         with:
           python-version: '3.12'
       - run: python -m unittest -v
-      - run: python vio.py sync
-      - name: Commit validated pair
+      - name: Sync and commit a matching pair
+        if: env.PREVIEW != 'true'
         run: |
+          set -euo pipefail
+          python vio.py sync
           if git diff --quiet -- upstreams.json; then exit 0; fi
           git config user.name 'github-actions[bot]'
           git config user.email '41898282+github-actions[bot]@users.noreply.github.com'
           git add -- upstreams.json
           git commit -m "VIO 更新双端 Chromium $(python -c 'import json; print(json.load(open("upstreams.json"))["phone"]["version"])')"
           git push
-      - name: Prepare single-engine preview only when versions agree
-        if: vars.VIO_AUTO_RELEASE == 'true'
-        run: python universal.py
-      - name: Publish unsigned prerelease
-        if: vars.VIO_AUTO_RELEASE == 'true'
+      - name: Check release requirements
+        id: gate
+        shell: python
+        run: |
+          import json, os, sys
+          from pathlib import Path
+          sys.path.insert(0, os.environ["GITHUB_WORKSPACE"])
+          import vio
+          pins = json.loads(vio.LOCK.read_text())
+          phone, desktop = (pins[side]["version"] for side in ("phone", "desktop"))
+          messages = [f"锁定版本为手机 {phone}，桌面 {desktop}。"]
+          mode = "skip"
+          if os.environ["PREVIEW"] == "true":
+              mode = "preview"
+              messages.append("手动预览模式，仅使用 Orbira v1.1.12，未合并桌面工程。")
+          else:
+              latest = vio.latest()
+              messages.append("上游当前版本为手机 " + latest["phone"]["version"] + "，桌面 " + latest["desktop"]["version"] + "。")
+              if os.environ["AUTO_RELEASE"] != "true":
+                  messages.append("未发布，仓库变量 VIO_AUTO_RELEASE 未设置为 true。")
+              if phone != desktop or latest != pins:
+                  messages.append("未发布，两端版本不一致或最新提交尚未锁定。可手动勾选 publish_preview 生成固定测试包。")
+              elif os.environ["AUTO_RELEASE"] == "true":
+                  mode = "auto"
+          with open(os.environ["GITHUB_OUTPUT"], "a") as f:
+              print("mode=" + mode, file=f)
+          with open(os.environ["GITHUB_STEP_SUMMARY"], "a") as f:
+              print("## VIO 发布检查", *messages, sep="\n\n", file=f)
+          for line in messages:
+              print("::notice::" + line)
+      - name: Build pinned unsigned preview
+        if: steps.gate.outputs.mode == 'preview'
+        run: |
+          set -euo pipefail
+          curl -fLsS --retry 3 -o "$RUNNER_TEMP/orbira.hap" \
+            https://github.com/ShixmSimon/orbira-browser/releases/download/v1.1.12/orbira-1.1.12-release-unsigned.hap
+          python universal.py --local-preview "$RUNNER_TEMP/orbira.hap"
+      - name: Build matching unsigned preview
+        if: steps.gate.outputs.mode == 'auto'
+        run: |
+          set -euo pipefail
+          python universal.py | tee "$RUNNER_TEMP/vio-result"
+          if ! compgen -G 'dist/*.hap' >/dev/null; then
+            grep '^跳过发布' "$RUNNER_TEMP/vio-result" >> "$GITHUB_STEP_SUMMARY" || exit 1
+            echo "::notice::未生成 HAP，详见运行摘要。"
+          fi
+      - name: Verify HAP and publish prerelease
+        if: steps.gate.outputs.mode == 'preview' || (steps.gate.outputs.mode == 'auto' && hashFiles('dist/*.hap') != '')
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
           shopt -s nullglob
           files=(dist/*.hap)
-          if (( ${#files[@]} == 0 )); then exit 0; fi
-          version=$(python -c 'import json; print(json.load(open("upstreams.json"))["phone"]["version"])')
+          if (( ${#files[@]} != 1 )); then echo "::error::预期生成一个 HAP"; exit 1; fi
+          file=${files[0]##*/}
+          (cd dist && sha256sum -c "$file.sha256")
+          version=${file#VIO-}
+          version=${version%-universal-unsigned.hap}
           hash=$(sha256sum "${files[0]}" | cut -c1-12)
           tag="vio-preview-$version-$hash"
-          if gh release view "$tag" >/dev/null 2>&1; then exit 0; fi
-          gh release create "$tag" dist/*.hap dist/*.sha256 notices/* upstreams.json \
-            --target "$(git rev-parse HEAD)" --prerelease \
-            --title "VIO 预览版 · Chromium $version" \
-            --notes "未签名 ARM64 测试包，需自行签名。基于 https://github.com/ShixmSimon/orbira-browser/releases 的单内核应用修改，沿用 Orbira 设备路由，未集成另一个桌面壳。三类设备均需真机验证。上游及许可见附件。"
+          if gh release view "$tag" >/dev/null 2>&1; then
+            gh release view "$tag" --json assets --jq '.assets[].name' | grep -Fx "$file" || {
+              echo "::error::同名 Release 缺少 HAP，请检查附件"; exit 1; }
+            result='已有相同预发布包'
+          else
+            gh release create "$tag" dist/*.hap dist/*.sha256 notices/* upstreams.json \
+              --target "$(git rev-parse HEAD)" --prerelease \
+              --title "VIO 预览版 · Chromium $version" \
+              --notes "未签名 ARM64 测试包，需自行签名。基于 https://github.com/ShixmSimon/orbira-browser/releases 的单内核应用修改，沿用 Orbira 设备路由，未集成另一个桌面壳。三类设备均需真机验证。附带的 upstreams.json 记录源码工程状态，不代表此包合并了两个工程。"
+            result='已发布未签名测试包'
+          fi
+          echo "[$result · $file]($GITHUB_SERVER_URL/$GITHUB_REPOSITORY/releases/tag/$tag)" >> "$GITHUB_STEP_SUMMARY"
+      - name: Report failure
+        if: failure()
+        run: echo '运行失败，请检查上方红色步骤的日志。' >> "$GITHUB_STEP_SUMMARY"
