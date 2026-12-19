@@ -12,6 +12,7 @@ import zlib
 from pathlib import Path
 
 import vio
+from branding import media_file, rename_abc
 
 ROOT = vio.ROOT
 BUNDLE = "com.vioapp.browser"
@@ -69,9 +70,9 @@ def identity(abc):
     require(abc.startswith(b"PANDA\0\0\0") and struct.unpack_from("<I", abc, 8)[0] == zlib.adler32(abc[12:]), "ABC format")
     for route in (b"mobile_phone", b"aura_tablet", b"aura_pc"):
         require(route in abc, "missing routing constant")
-    # Preserve every bytecode offset. Only the bundle identity changes.
+    # Preserve every bytecode offset. Rewrite product strings in their original slots.
     require(len(ORIGINAL) == len(BUNDLE), "bundle length")
-    result = bytearray(abc.replace(ORIGINAL.encode(), BUNDLE.encode()))
+    result = rename_abc(abc.replace(ORIGINAL.encode(), BUNDLE.encode()))
     struct.pack_into("<I", result, 8, zlib.adler32(result[12:]))
     return result
 
@@ -93,6 +94,9 @@ def build(source, version, expected):
         require(module["app"]["bundleName"] == pack["summary"]["app"]["bundleName"] == ORIGINAL, "unexpected bundle")
         require(module["module"]["deviceTypes"] == ["phone"], "upstream device policy changed")
         module["app"].update(bundleName=BUNDLE, vendor="VIO")
+        # Reserve one revision for the branding update without changing Chromium.
+        code = module["app"]["versionCode"] + 1
+        module["app"]["versionCode"] = pack["summary"]["app"]["version"]["code"] = code
         module["module"]["deviceTypes"] = DEVICES
         pack["summary"]["app"]["bundleName"] = BUNDLE
         for entry in pack["summary"]["modules"] + pack["packages"]:
@@ -101,8 +105,8 @@ def build(source, version, expected):
                    "resources.index": labels(original.read("resources.index")),
                    "ets/modules.abc": identity(original.read("ets/modules.abc"))}
         for name in names:
-            if re.fullmatch(r"resources/(base|dark)/media/(orbira_logo\w*|startIcon)\.png", name):
-                changes[name] = (ROOT / "assets/vio.png").read_bytes()
+            if name.startswith(("resources/base/media/", "resources/dark/media/")) and (asset := media_file(name)):
+                changes[name] = (ROOT / "assets" / asset).read_bytes()
         for layer in ("foreground.png", "background.png"):
             changes["resources/base/media/" + layer] = (ROOT / "assets" / layer).read_bytes()
         require(changes.keys() <= set(names), "icon layout changed")
@@ -115,6 +119,9 @@ def build(source, version, expected):
                     native_hash = hashlib.sha256(data).digest()
                 writer.writestr(info, data)
         with zipfile.ZipFile(tmp) as result:
+            abc = result.read("ets/modules.abc")
+            require(not any(t.encode() in abc for t in ("Orbira", "星轨", "Chromium HarmonyOS Adapter")), "old product label")
+            require(b"VIO" in abc and "关于 VIO".encode() in abc, "missing VIO labels")
             require(result.testzip() is None, "CRC failure")
             require(hashlib.sha256(result.read(ENGINE)).digest() == native_hash, "engine changed")
             require(json.loads(result.read("module.json"))["module"]["deviceTypes"] == DEVICES, "device list")

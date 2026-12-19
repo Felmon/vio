@@ -6,7 +6,7 @@
 
 本地样包来自 [Orbira v1.1.12](https://github.com/ShixmSimon/orbira-browser/releases/tag/v1.1.12) 的 unsigned.hap，对应当前手机源码基线 Chromium 155.0.8059.91。它是手动生成的兼容性样包，未达到自动发布条件。此版本早于最新手机发行版，仅推荐在测试设备访问非敏感页面。
 
-universal.py 校验上游 SHA-256，调整 module.json 和 pack.info 的设备列表、包名、启动器名称、图标与主页图片，更新 Ark 字节码内等长的包名字符串及文件校验值。保留原生库、运行时和上游许可，部分内置文字仍显示 Orbira。没有使用 SDK 重新编译，也未进行真机验收。可用以下命令从指定原包复现样包。
+universal.py 校验上游 SHA-256，调整 module.json 和 pack.info 的设备列表、包名、启动器名称、图标与主页图片，更新 Ark 字节码中的包名、产品名称、首次启动页和关于页文字及文件校验值。保留 Chromium 内核标识、运行时和上游许可。应用 versionCode 在上游值上加一。没有使用 SDK 重新编译，也未进行真机验收。可用以下命令从指定原包复现样包。
 
 ```sh
 python3 universal.py --local-preview /path/to/orbira-1.1.12-release-unsigned.hap
@@ -32,3 +32,7 @@ python3 universal.py --local-preview /path/to/orbira-1.1.12-release-unsigned.hap
 5. 只有两个默认分支的四段版本一致且匹配锁文件、Orbira 最新正式版声明同版、资产摘要和原生库版本检查通过时，才会生成并发布。内容相同不会重复发布。上游格式改变可能导致停止发布。两个源码工程的更新不会自动编入这个预览包。
 
 若计划公开发布，请先核实授权、第三方源码提供义务及签名资质。notices 中是上游原文，原始源码说明指向上游对应构建，不是对本预览版的签名或认证。
+
+## 手动生成固定测试包
+
+在默认分支更新 .github/workflows/sync.yml 后，进入 Actions → VIO upstream sync → Run workflow，选择 main 并勾选 publish_preview，重新发起一次运行。旧运行的 Re-run jobs 不会加载新工作流。该选项只对本次手动运行生效，无需 VIO_AUTO_RELEASE。它使用固定的 Orbira 1.1.12 生成 Chromium 155.0.8059.91 未签名测试包，发布到 Releases 的 Pre-release 区，不改变源码锁。定时运行及未勾选时仍执行原来的同版检查。打开运行 Summary 查看跳过原因或下载链接。

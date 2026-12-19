@@ -1,5 +1,6 @@
 """VIO source manager. Python 3.12+, standard library only."""
 import argparse
+from branding import rename, media_file
 import json
 import re
 import shutil
@@ -126,16 +127,17 @@ def brand(side, source):
     if phone:
         for path in (main / "ets").rglob("*.ets"):
             text = path.read_text(encoding="utf8")
-            if "Orbira" in text:
-                path.write_text(text.replace("Orbira 星轨浏览器", "VIO 浏览器").replace("Orbira", "VIO"), encoding="utf8")
+            if rename(text) != text:
+                path.write_text(rename(text), encoding="utf8")
         for folder in (app, main):
             media = folder / "resources/base/media"
             for layer in ("background", "foreground"):
                 for prev in media.glob(layer + ".*"):
                     prev.unlink()
                 shutil.copy(ROOT / "assets" / (layer + ".png"), media)
-        for logo in (main / "resources").glob("*/media/orbira_logo*.png"):
-            shutil.copy(ROOT / "assets/vio.png", logo)
+            for logo in (folder / "resources").glob("*/media/*.png"):
+                if asset := media_file(logo):
+                    shutil.copy(ROOT / "assets" / asset, logo)
         replace(main / "module.json5", "$media:startIcon", "$media:vio_start")
         shutil.copy(ROOT / "assets/vio.png", main / "resources/base/media/vio_start.png")
     else:
