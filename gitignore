@@ -1,0 +1,10 @@
+work/
+.cache/
+__pycache__/
+*.p12
+*.p7b
+*.cer
+.DS_Store
+
+dist/
+*.hap
